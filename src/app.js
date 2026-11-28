@@ -10,6 +10,7 @@ const { createClinicContext } = require('./middlewares/clinicContext');
 const { csrfProtection } = require('./middlewares/csrf');
 const { SqliteSessionStore } = require('./middlewares/sqliteSessionStore');
 const { getDatabase } = require('./db/database');
+const { assertSupportedDriver, createPersistence } = require('./db/persistence/persistenceFactory');
 const { LoginRateLimiter } = require('./modules/auth/auth.service');
 const { AppointmentBroker } = require('./events/appointmentBroker');
 const { createDocsRouter } = require('./docs/docs.routes');
@@ -22,6 +23,15 @@ const appointmentsRouter = require('./modules/appointments/appointments.routes')
  * @param {import('better-sqlite3').Database} [overrides.db] Conexión a usar
  *   (inyectable para pruebas con bases de datos aisladas). Si se omite, se
  *   reutiliza la conexión por defecto según DATABASE_PATH.
+ * @param {object} [overrides.persistence] Adaptador de persistencia
+ *   inyectable (ver src/db/persistence/) que cumple el contrato de
+ *   persistenceContract.js. Si se omite, se construye uno con
+ *   createPersistence({ driver: config.DB_DRIVER, db }) — en esta fase
+ *   siempre un SqliteAdapter, porque DB_DRIVER=mongo hace fallar
+ *   createApp() antes de llegar aquí (ver la guardia justo debajo).
+ *   Ningún servicio de negocio lo consulta todavía (Fase 2); se expone
+ *   en `app.get('persistence')` para que las pruebas de esta fase puedan
+ *   verificar el contrato sin tener que esperar a esa migración.
  * @param {boolean} [overrides.demoMode] Activa el contexto DEMO (inyección
  *   directa de clinic_id, sin pasar por sesión/login) en vez de la
  *   autenticación real — SOLO para pruebas automatizadas y demostración
@@ -48,7 +58,19 @@ const appointmentsRouter = require('./modules/appointments/appointments.routes')
  */
 function createApp(overrides = {}) {
   const config = loadConfig();
+
+  // Fail fast ANTES de abrir ninguna base de datos (Unidad 4, Fase 1): si
+  // DB_DRIVER pide un motor desconocido, o pide "mongo" (reconocido pero
+  // sin adaptador todavía — ver src/db/persistence/), esta línea lanza
+  // aquí y getDatabase() nunca se ejecuta. No depende de `overrides.db`:
+  // incluso si un llamador (p. ej. una prueba) ya tiene una conexión
+  // SQLite a mano, una configuración que pide mongo debe fallar igual —
+  // nunca un fallback silencioso a SQLite (ver README de
+  // src/db/persistence/).
+  assertSupportedDriver(config.DB_DRIVER);
+
   const db = overrides.db || getDatabase(config.DATABASE_PATH);
+  const persistence = overrides.persistence || createPersistence({ driver: config.DB_DRIVER, db });
   const clock = overrides.clock || { now: () => new Date() };
   const loginRateLimiter = overrides.loginRateLimiter || new LoginRateLimiter({ clock });
   const appointmentBroker = overrides.appointmentBroker || new AppointmentBroker();
@@ -66,6 +88,7 @@ function createApp(overrides = {}) {
 
   app.disable('x-powered-by');
   app.set('db', db);
+  app.set('persistence', persistence);
   app.set('clock', clock);
   app.set('loginRateLimiter', loginRateLimiter);
   app.set('appointmentBroker', appointmentBroker);

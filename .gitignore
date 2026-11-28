@@ -1,12 +1,24 @@
 node_modules/
+
+# Secretos y variables de entorno locales. .env.example se versiona a
+# propósito (sin secretos reales); la negación evita que un patrón más
+# amplio como ".env.*" lo excluya por accidente.
 .env
-.env.local
-.env.production
+.env.*
+!.env.example
+
+.idea/
+*.iml
 data/*.db
 data/*.db-*
 coverage/
 dist/
 logs/
 *.log
-.idea/
-*.iml
+
+# Este repositorio es SOLO el backend (ver README). frontend/ (React) y
+# frontend-vue/ (Vue 3) tienen su propio ciclo de vida fuera de aquí —
+# frontend-vue/ incluso su propio repositorio Git remoto independiente —
+# y nunca deben terminar como parte de un commit de este repo.
+frontend/
+frontend-vue/

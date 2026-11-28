@@ -1,0 +1,7 @@
+# El único commit remoto existente (ver src/db/persistence/README.md del
+# informe de auditoría de Git) se creó con CRLF; el checkout local actual
+# usa LF. Sin esto, el primer commit local marcaría como "modificado"
+# literalmente cada archivo de texto solo por el fin de línea, ocultando
+# los cambios reales. Normaliza a LF en el repositorio sin importar el
+# fin de línea del checkout de cada máquina.
+* text=auto eol=lf

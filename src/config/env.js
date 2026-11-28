@@ -27,6 +27,17 @@ function loadConfig() {
   }
   const SESSION_SECRET = process.env.SESSION_SECRET || 'dev-insecure-secret-change-me-in-.env';
 
+  // Motor de persistencia (Unidad 4, Fase 1 — ver src/db/persistence/).
+  // Solo se NORMALIZA aquí (valor por defecto "sqlite" si no se define);
+  // deliberadamente NO se valida ni se rechaza un valor desconocido en
+  // este punto, porque "mongo" es un valor reconocido pero todavía no
+  // implementado, y esa distinción (desconocido vs. no implementado
+  // todavía) la decide src/db/persistence/persistenceFactory.js con un
+  // mensaje de error distinto para cada caso. Separar "leer config" de
+  // "decidir si se puede usar" evita que loadConfig() —que se llama en
+  // muchos lugares, incluidos los tests— tenga que conocer esa matriz.
+  const DB_DRIVER = (process.env.DB_DRIVER || 'sqlite').trim();
+
   return {
     APP_NAME,
     APP_VERSION,
@@ -37,6 +48,7 @@ function loadConfig() {
     DEMO_CLINIC_NAME: process.env.DEMO_CLINIC_NAME || 'Consultorio Demo (Fase 3)',
     SESSION_SECRET,
     SESSION_TTL_MS: Number(process.env.SESSION_TTL_MS) || 30 * 60 * 1000,
+    DB_DRIVER,
     isProduction,
   };
 }

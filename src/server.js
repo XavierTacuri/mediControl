@@ -5,9 +5,23 @@ require('dotenv').config();
 const { createApp } = require('./app');
 const { loadConfig } = require('./config/env');
 const { getDatabase, closeDatabase } = require('./db/database');
+const { assertSupportedDriver } = require('./db/persistence/persistenceFactory');
 
 function start() {
   const config = loadConfig();
+
+  // Fail fast — Unidad 4, Fase 1: si DB_DRIVER pide un motor desconocido,
+  // o pide "mongo" (sin adaptador todavía), el proceso debe terminar
+  // AQUÍ, antes de tocar el archivo SQLite. getDatabase() de abajo no
+  // debe ejecutarse nunca en ese caso: no hay fallback silencioso a
+  // SQLite cuando se pidió otro motor (ver src/db/persistence/README.md).
+  try {
+    assertSupportedDriver(config.DB_DRIVER);
+  } catch (err) {
+    console.error(err.message);
+    process.exitCode = 1;
+    return null;
+  }
 
   let db;
   try {
