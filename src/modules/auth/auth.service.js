@@ -1,7 +1,6 @@
 'use strict';
 
 const bcrypt = require('bcryptjs');
-const repository = require('./auth.repository');
 
 class UnauthorizedError extends Error {
   constructor(message = 'Unauthorized') {
@@ -44,7 +43,9 @@ const DUMMY_PASSWORD_HASH = bcrypt.hashSync('medicontrol-timing-placeholder', 10
  * que no protege entre réplicas de la aplicación ni sobrevive un reinicio.
  * Para un despliegue multi-instancia haría falta moverlo a un almacén
  * compartido (p. ej. la misma tabla `sessions`/una tabla dedicada); fuera
- * de alcance de esta fase académica.
+ * de alcance de esta fase académica. Sin cambios en Fase 2: no depende de
+ * SQLite ni de Mongo, así que es igual de válido (e igualmente limitado)
+ * con cualquiera de los dos motores.
  */
 class LoginRateLimiter {
   constructor({ clock, maxAttempts = 5, lockoutMs = 60_000 }) {
@@ -81,10 +82,14 @@ function sanitizeUser(user) {
   return { id: user.id, name: user.name, email: user.email };
 }
 
-function login(db, { email, password, clock, rateLimiter }) {
+// Fase 2: `persistence` (ver src/db/persistence/) sustituye a `db` +
+// auth.repository.js como parámetro — mismo comportamiento exacto, ahora
+// con `await` porque el contrato de persistencia es asíncrono para
+// cualquier motor (ver persistenceContract.js).
+async function login(persistence, { email, password, clock, rateLimiter }) {
   rateLimiter.assertNotLocked(email);
 
-  const user = repository.findUserByEmail(db, email);
+  const user = await persistence.auth.findUserByEmail(email);
   const passwordHash = user ? user.password_hash : DUMMY_PASSWORD_HASH;
   const passwordMatches = bcrypt.compareSync(password, passwordHash);
 
@@ -95,21 +100,21 @@ function login(db, { email, password, clock, rateLimiter }) {
 
   rateLimiter.recordSuccess(email);
 
-  const memberships = repository.findMembershipsForUser(db, user.id);
+  const memberships = await persistence.auth.findMembershipsForUser(user.id);
   return { user: sanitizeUser(user), memberships };
 }
 
-function getCurrentUser(db, { userId }) {
-  const user = repository.findActiveUserById(db, userId);
+async function getCurrentUser(persistence, { userId }) {
+  const user = await persistence.auth.findActiveUserById(userId);
   if (!user) {
     throw new UnauthorizedError('Your account is no longer active');
   }
-  const memberships = repository.findMembershipsForUser(db, user.id);
+  const memberships = await persistence.auth.findMembershipsForUser(user.id);
   return { user: sanitizeUser(user), memberships };
 }
 
-function selectClinic(db, { userId, clinicId }) {
-  const memberships = repository.findMembershipsForUser(db, userId);
+async function selectClinic(persistence, { userId, clinicId }) {
+  const memberships = await persistence.auth.findMembershipsForUser(userId);
   const isMember = memberships.some((membership) => membership.clinic_id === clinicId);
   if (!isMember) {
     throw new ForbiddenError('You are not a member of that clinic');

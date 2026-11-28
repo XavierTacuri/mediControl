@@ -38,6 +38,16 @@ function loadConfig() {
   // muchos lugares, incluidos los tests— tenga que conocer esa matriz.
   const DB_DRIVER = (process.env.DB_DRIVER || 'sqlite').trim();
 
+  // Variables de Mongo (Unidad 4, Fase 2 — ver src/db/persistence/).
+  // Igual que DB_DRIVER: solo se LEEN aquí, sin validar. Si DB_DRIVER es
+  // "sqlite" (el caso normal), MONGODB_URI puede faltar por completo sin
+  // que loadConfig() se queje — connectMongo() es quien exige una URI
+  // válida, y SOLO cuando el driver pedido es realmente "mongo" (ver
+  // src/db/persistence/mongoConnection.js). MONGODB_URI nunca se imprime
+  // ni se registra en logs desde aquí: puede contener credenciales.
+  const MONGODB_URI = process.env.MONGODB_URI || '';
+  const MONGODB_DB_NAME = process.env.MONGODB_DB_NAME || 'medicontrol';
+
   return {
     APP_NAME,
     APP_VERSION,
@@ -49,6 +59,8 @@ function loadConfig() {
     SESSION_SECRET,
     SESSION_TTL_MS: Number(process.env.SESSION_TTL_MS) || 30 * 60 * 1000,
     DB_DRIVER,
+    MONGODB_URI,
+    MONGODB_DB_NAME,
     isProduction,
   };
 }

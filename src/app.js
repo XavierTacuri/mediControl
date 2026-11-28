@@ -10,7 +10,8 @@ const { createClinicContext } = require('./middlewares/clinicContext');
 const { csrfProtection } = require('./middlewares/csrf');
 const { SqliteSessionStore } = require('./middlewares/sqliteSessionStore');
 const { getDatabase } = require('./db/database');
-const { assertSupportedDriver, createPersistence } = require('./db/persistence/persistenceFactory');
+const { assertSupportedDriver } = require('./db/persistence/persistenceFactory');
+const { createSqliteAdapter } = require('./db/persistence/sqliteAdapter');
 const { LoginRateLimiter } = require('./modules/auth/auth.service');
 const { AppointmentBroker } = require('./events/appointmentBroker');
 const { createDocsRouter } = require('./docs/docs.routes');
@@ -19,24 +20,41 @@ const patientsRouter = require('./modules/patients/patients.routes');
 const appointmentsRouter = require('./modules/appointments/appointments.routes');
 
 /**
+ * `createApp()` es y sigue siendo SÍNCRONA (Unidad 4, Fase 2) — a
+ * propósito, para no romper ninguna de las ~140 pruebas existentes que la
+ * llaman sin `await`. Conectar a MongoDB es inherentemente asíncrono
+ * (MongoClient.connect()), así que esa conexión NUNCA ocurre aquí: ocurre
+ * en src/server.js (o en el bootstrap de pruebas de Mongo, ver
+ * tests/mongo/), que SÍ es async, y el resultado (`persistence` +
+ * `sessionStore` ya conectados) se pasa a `createApp()` por `overrides` —
+ * el mismo mecanismo de inyección que esta función ya tenía desde Fase 1.
+ *
+ * Para `DB_DRIVER=sqlite` (el único que no necesita ninguna espera real),
+ * `createApp()` sigue construyendo todo ella misma, igual que siempre.
+ * Para `DB_DRIVER=mongo`, EXIGE que el llamador ya traiga
+ * `overrides.persistence` y `overrides.sessionStore` construidos — si no,
+ * lanza un error claro en vez de intentar conectar a medias.
+ *
  * @param {object} [overrides]
- * @param {import('better-sqlite3').Database} [overrides.db] Conexión a usar
- *   (inyectable para pruebas con bases de datos aisladas). Si se omite, se
- *   reutiliza la conexión por defecto según DATABASE_PATH.
- * @param {object} [overrides.persistence] Adaptador de persistencia
- *   inyectable (ver src/db/persistence/) que cumple el contrato de
- *   persistenceContract.js. Si se omite, se construye uno con
- *   createPersistence({ driver: config.DB_DRIVER, db }) — en esta fase
- *   siempre un SqliteAdapter, porque DB_DRIVER=mongo hace fallar
- *   createApp() antes de llegar aquí (ver la guardia justo debajo).
- *   Ningún servicio de negocio lo consulta todavía (Fase 2); se expone
- *   en `app.get('persistence')` para que las pruebas de esta fase puedan
- *   verificar el contrato sin tener que esperar a esa migración.
+ * @param {import('better-sqlite3').Database} [overrides.db] Conexión SQLite
+ *   a usar (inyectable para pruebas con bases de datos aisladas). Solo
+ *   tiene efecto con DB_DRIVER=sqlite; se ignora con mongo. Si se omite
+ *   (y el driver es sqlite), se reutiliza la conexión por defecto según
+ *   DATABASE_PATH.
+ * @param {object} [overrides.persistence] Adaptador de persistencia (ver
+ *   src/db/persistence/) que cumple persistenceContract.js.
+ *   OBLIGATORIO con DB_DRIVER=mongo (createApp no puede conectar a Mongo
+ *   por sí misma, ver arriba); opcional con sqlite.
+ * @param {import('express-session').Store} [overrides.sessionStore]
+ *   Almacén de sesión ya construido. OBLIGATORIO con DB_DRIVER=mongo;
+ *   opcional con sqlite (por defecto, SqliteSessionStore).
  * @param {boolean} [overrides.demoMode] Activa el contexto DEMO (inyección
  *   directa de clinic_id, sin pasar por sesión/login) en vez de la
  *   autenticación real — SOLO para pruebas automatizadas y demostración
- *   local. Ignorado (forzado a false) cuando NODE_ENV=production, sin
- *   importar lo que pida el llamador: ver la guardia más abajo.
+ *   local, y SOLO con DB_DRIVER=sqlite (demoContext.js siembra el
+ *   consultorio demo con SQL directo; ver la guardia más abajo). Ignorado
+ *   (forzado a false) cuando NODE_ENV=production, sin importar lo que
+ *   pida el llamador.
  * @param {number} [overrides.demoClinicId] Fija el clinic_id del contexto
  *   DEMO en lugar de resolverlo/crearlo automáticamente.
  * @param {{ now: () => Date }} [overrides.clock] Fuente de tiempo inyectable
@@ -59,22 +77,10 @@ const appointmentsRouter = require('./modules/appointments/appointments.routes')
 function createApp(overrides = {}) {
   const config = loadConfig();
 
-  // Fail fast ANTES de abrir ninguna base de datos (Unidad 4, Fase 1): si
-  // DB_DRIVER pide un motor desconocido, o pide "mongo" (reconocido pero
-  // sin adaptador todavía — ver src/db/persistence/), esta línea lanza
-  // aquí y getDatabase() nunca se ejecuta. No depende de `overrides.db`:
-  // incluso si un llamador (p. ej. una prueba) ya tiene una conexión
-  // SQLite a mano, una configuración que pide mongo debe fallar igual —
-  // nunca un fallback silencioso a SQLite (ver README de
-  // src/db/persistence/).
+  // Fail fast ANTES de abrir ninguna base de datos: si DB_DRIVER pide un
+  // motor desconocido, esta línea lanza aquí y getDatabase() nunca se
+  // ejecuta (ver src/db/persistence/README.md).
   assertSupportedDriver(config.DB_DRIVER);
-
-  const db = overrides.db || getDatabase(config.DATABASE_PATH);
-  const persistence = overrides.persistence || createPersistence({ driver: config.DB_DRIVER, db });
-  const clock = overrides.clock || { now: () => new Date() };
-  const loginRateLimiter = overrides.loginRateLimiter || new LoginRateLimiter({ clock });
-  const appointmentBroker = overrides.appointmentBroker || new AppointmentBroker();
-  const docsEnabled = config.isProduction ? false : overrides.enableDocs !== undefined ? overrides.enableDocs : true;
 
   // Guardia de defensa en profundidad: en producción el modo DEMO está
   // SIEMPRE desactivado, incluso si algo pasara `demoMode: true` por error
@@ -83,6 +89,44 @@ function createApp(overrides = {}) {
   // únicamente puede activarlo código del propio proceso (tests, scripts
   // locales); ninguna petición HTTP puede activarlo por sí misma.
   const demoMode = config.isProduction ? false : overrides.demoMode !== undefined ? overrides.demoMode : config.DEMO_MODE;
+
+  // demoContext.js siembra el consultorio DEMO con SQL directo contra
+  // SQLite (ver ese archivo) — nunca se adaptó a Mongo porque el modo
+  // DEMO es exclusivamente una comodidad de desarrollo/pruebas, ya
+  // desactivada en producción; con DB_DRIVER=mongo, las pruebas usan
+  // sesiones reales (ver tests/mongo/), igual que ya hace
+  // tests/rbac.test.js para SQLite. Mejor fallar aquí con un mensaje
+  // claro que con un TypeError dentro de demoContext.js.
+  if (demoMode && config.DB_DRIVER !== 'sqlite') {
+    throw new Error(`demoMode is only supported with DB_DRIVER=sqlite (got "${config.DB_DRIVER}")`);
+  }
+
+  let db;
+  let persistence;
+  let sessionStore;
+
+  if (config.DB_DRIVER === 'sqlite') {
+    db = overrides.db || getDatabase(config.DATABASE_PATH);
+    persistence = overrides.persistence || createSqliteAdapter({ db });
+    sessionStore = overrides.sessionStore || new SqliteSessionStore({ db, ttlMs: config.SESSION_TTL_MS });
+  } else {
+    // mongo: createApp() nunca conecta por sí misma (ver el comentario de
+    // la función) — ambas piezas deben llegar ya construidas.
+    if (!overrides.persistence || !overrides.sessionStore) {
+      throw new Error(
+        'DB_DRIVER=mongo requires overrides.persistence and overrides.sessionStore already connected ' +
+          '(see createPersistence() in src/db/persistence/persistenceFactory.js and src/server.js) — ' +
+          'createApp() cannot open an async MongoDB connection synchronously.',
+      );
+    }
+    persistence = overrides.persistence;
+    sessionStore = overrides.sessionStore;
+  }
+
+  const clock = overrides.clock || { now: () => new Date() };
+  const loginRateLimiter = overrides.loginRateLimiter || new LoginRateLimiter({ clock });
+  const appointmentBroker = overrides.appointmentBroker || new AppointmentBroker();
+  const docsEnabled = config.isProduction ? false : overrides.enableDocs !== undefined ? overrides.enableDocs : true;
 
   const app = express();
 
@@ -97,7 +141,7 @@ function createApp(overrides = {}) {
 
   app.use(
     session({
-      store: new SqliteSessionStore({ db, ttlMs: config.SESSION_TTL_MS }),
+      store: sessionStore,
       secret: config.SESSION_SECRET,
       name: 'medicontrol.sid',
       resave: false,
@@ -106,7 +150,9 @@ function createApp(overrides = {}) {
         httpOnly: true,
         // 'lax' es apropiado para un frontend propio del mismo sitio (no
         // se debilita a 'none', que exigiría exponer la cookie entre
-        // sitios); ver README, sección "Seguridad y sesiones".
+        // sitios); ver README, sección "Seguridad y sesiones". Sin
+        // cambios en Fase 2 — eso es trabajo explícito de la Fase 3
+        // (CORS/cross-origin), no de esta.
         sameSite: 'lax',
         secure: config.isProduction,
         maxAge: config.SESSION_TTL_MS,
@@ -134,7 +180,7 @@ function createApp(overrides = {}) {
   // real) — ver demoContext.js y csrf.js para el razonamiento completo.
   const protectedContext = demoMode
     ? [createDemoContext({ db, clinicId: overrides.demoClinicId, clinicName: config.DEMO_CLINIC_NAME })]
-    : [requireAuth, csrfProtection, createClinicContext({ db })];
+    : [requireAuth, csrfProtection, createClinicContext({ persistence })];
 
   app.use('/api/patients', ...protectedContext, patientsRouter);
   app.use('/api/appointments', ...protectedContext, appointmentsRouter);

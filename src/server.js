@@ -5,16 +5,24 @@ require('dotenv').config();
 const { createApp } = require('./app');
 const { loadConfig } = require('./config/env');
 const { getDatabase, closeDatabase } = require('./db/database');
-const { assertSupportedDriver } = require('./db/persistence/persistenceFactory');
+const { assertSupportedDriver, createPersistence } = require('./db/persistence/persistenceFactory');
 
-function start() {
+/**
+ * `start()` es async desde Fase 2: conectar a MongoDB (cuando
+ * DB_DRIVER=mongo) es inherentemente asíncrono, y esta función — el
+ * arranque real del proceso, nunca llamada por las ~140 pruebas que usan
+ * `createApp()` directamente — es el único lugar correcto para esa
+ * espera (ver src/app.js, que sigue siendo síncrona a propósito).
+ *
+ * Orden exacto (sección 5): validar DB_DRIVER -> conectar y verificar la
+ * persistencia requerida -> solo entonces levantar la API. Nunca al
+ * revés.
+ */
+async function start() {
   const config = loadConfig();
 
-  // Fail fast — Unidad 4, Fase 1: si DB_DRIVER pide un motor desconocido,
-  // o pide "mongo" (sin adaptador todavía), el proceso debe terminar
-  // AQUÍ, antes de tocar el archivo SQLite. getDatabase() de abajo no
-  // debe ejecutarse nunca en ese caso: no hay fallback silencioso a
-  // SQLite cuando se pidió otro motor (ver src/db/persistence/README.md).
+  // Fail fast — si DB_DRIVER pide un motor desconocido, el proceso debe
+  // terminar AQUÍ, antes de tocar cualquier base de datos.
   try {
     assertSupportedDriver(config.DB_DRIVER);
   } catch (err) {
@@ -24,18 +32,33 @@ function start() {
   }
 
   let db;
+  let persistence;
+  let sessionStore;
+
   try {
-    db = getDatabase(config.DATABASE_PATH);
+    if (config.DB_DRIVER === 'sqlite') {
+      db = getDatabase(config.DATABASE_PATH);
+    }
+    ({ persistence, sessionStore } = await createPersistence({
+      driver: config.DB_DRIVER,
+      db,
+      mongo: { uri: config.MONGODB_URI, dbName: config.MONGODB_DB_NAME },
+      sessionTtlMs: config.SESSION_TTL_MS,
+    }));
   } catch (err) {
-    console.error('Failed to initialize the database:', err.message);
+    // Nunca se expone err.message sin pasar por connectMongo.js (que ya
+    // redacta la URI) ni se arranca "a medias" — sección 5: "evitar
+    // arrancar parcialmente", "no exponer credenciales".
+    console.error('Failed to initialize persistence:', err.message);
+    if (db) closeDatabase(config.DATABASE_PATH);
     process.exitCode = 1;
     return null;
   }
 
-  const app = createApp({ db });
+  const app = createApp({ db, persistence, sessionStore });
 
   const server = app.listen(config.PORT, () => {
-    console.log(`MediControl server listening at http://localhost:${config.PORT}`);
+    console.log(`MediControl server listening at http://localhost:${config.PORT} (DB_DRIVER=${config.DB_DRIVER})`);
   });
 
   let shuttingDown = false;
@@ -47,8 +70,12 @@ function start() {
     // de lo contrario esas conexiones (que no terminan por sí solas)
     // mantendrían a server.close() esperando indefinidamente.
     app.get('appointmentBroker').closeAll();
-    server.close(() => {
-      closeDatabase(config.DATABASE_PATH);
+    server.close(async () => {
+      // persistence.close() es un no-op para SQLite y cierra el
+      // MongoClient real para Mongo (sección 9: "cierre ordenado de
+      // MongoClient") — un único punto de cierre sin importar el motor.
+      await persistence.close().catch(() => {});
+      if (config.DB_DRIVER === 'sqlite') closeDatabase(config.DATABASE_PATH);
       process.exit(0);
     });
   }
@@ -56,11 +83,14 @@ function start() {
   process.on('SIGINT', () => shutdown('SIGINT'));
   process.on('SIGTERM', () => shutdown('SIGTERM'));
 
-  return { app, server, db };
+  return { app, server, db, persistence };
 }
 
 if (require.main === module) {
-  start();
+  start().catch((err) => {
+    console.error('Unexpected error during startup:', err.message);
+    process.exitCode = 1;
+  });
 }
 
 module.exports = { start };
