@@ -1,6 +1,5 @@
 'use strict';
 
-const authRepository = require('../auth/auth.repository');
 const { computePermissions } = require('../../middlewares/requirePermission');
 const { hasClinicWideScheduling } = require('./appointments.service');
 
@@ -17,38 +16,38 @@ function formatSseMessage(type, data) {
  * minutos, y mientras tanto el usuario puede cerrar sesión (en otra
  * pestaña/petición), su sesión puede vencer, su membresía puede revocarse,
  * o puede cambiar de consultorio activo con POST /api/auth/clinic. Esta
- * función detecta los cuatro casos consultando directamente la fila de la
- * sesión en SQLite (nunca el `req.session` capturado al conectar, que es
- * solo una fotografía del momento en que se abrió el EventSource).
+ * función detecta los cuatro casos consultando directamente la sesión
+ * real a través de `persistence.sessions` (nunca el `req.session`
+ * capturado al conectar, que es solo una fotografía del momento en que
+ * se abrió el EventSource).
+ *
+ * Fase 2: usa `persistence.sessions.findActiveSessionBySid` en vez de
+ * `db.prepare(...)` directo — el mismo código revalida igual con SQLite o
+ * con MongoDB (sección 14: "Revisar especialmente la revalidación SSE").
+ * Por eso ahora es async: el contrato de persistencia lo es para
+ * cualquier motor.
  *
  * En modo DEMO (pruebas con contexto inyectado, sin sesión real) siempre
  * es válida: no hay sesión que revalidar.
  */
-function createRevalidator({ db, sid, userId, clinicId, isDemo }) {
+function createRevalidator({ persistence, sid, userId, clinicId, isDemo }) {
   if (isDemo) {
-    return () => true;
+    return async () => true;
   }
 
-  return function revalidate() {
-    const row = db.prepare('SELECT data, expires_at FROM sessions WHERE sid = ?').get(sid);
-    if (!row || row.expires_at <= Date.now()) {
+  return async function revalidate() {
+    const sessionData = await persistence.sessions.findActiveSessionBySid(sid);
+    if (!sessionData) {
       return false; // logout, o sesión vencida
-    }
-
-    let sessionData;
-    try {
-      sessionData = JSON.parse(row.data);
-    } catch {
-      return false;
     }
 
     if (!sessionData.user || sessionData.user.id !== userId) return false;
     if (sessionData.activeClinicId !== clinicId) return false; // cambió de consultorio
 
-    const user = authRepository.findActiveUserById(db, userId);
+    const user = await persistence.auth.findActiveUserById(userId);
     if (!user) return false; // cuenta desactivada
 
-    const roles = authRepository.findRolesForUserInClinic(db, { userId, clinicId });
+    const roles = await persistence.auth.findRolesForUserInClinic({ userId, clinicId });
     if (roles.length === 0) return false; // membresía revocada
 
     return computePermissions(roles).has(REQUIRED_PERMISSION);
@@ -66,7 +65,7 @@ function createRevalidator({ db, sid, userId, clinicId, isDemo }) {
  * citas) frente a quien gestiona toda la agenda del consultorio.
  */
 function appointmentEvents(req, res, next) {
-  const db = req.app.get('db');
+  const persistence = req.app.get('persistence');
   const broker = req.app.get('appointmentBroker');
   const heartbeatMs = req.app.get('sseHeartbeatMs') || DEFAULT_HEARTBEAT_MS;
   const context = req.context;
@@ -80,7 +79,7 @@ function appointmentEvents(req, res, next) {
   }
 
   const revalidate = createRevalidator({
-    db,
+    persistence,
     sid: req.sessionID,
     userId: context.userId,
     clinicId: context.clinicId,
@@ -117,7 +116,11 @@ function appointmentEvents(req, res, next) {
     res.end();
   }
 
-  function deliver(event) {
+  // El broker llama deliver() de forma sincrónica/"fire-and-forget" (ver
+  // appointmentBroker.js#publish); que esta función sea async no requiere
+  // que el broker la espere — cada suscriptor entrega su evento de forma
+  // independiente, nunca bloquea a los demás ni a quien publicó.
+  async function deliver(event) {
     if (closed) return;
 
     // Alcance por recurso: un médico "puro" solo recibe eventos de SUS
@@ -128,7 +131,7 @@ function appointmentEvents(req, res, next) {
       return;
     }
 
-    if (!revalidate()) {
+    if (!(await revalidate())) {
       close();
       return;
     }
@@ -142,8 +145,8 @@ function appointmentEvents(req, res, next) {
 
   unsubscribe = broker.subscribe(context.clinicId, { deliver, close });
 
-  heartbeatTimer = setInterval(() => {
-    if (!revalidate()) {
+  heartbeatTimer = setInterval(async () => {
+    if (!(await revalidate())) {
       close();
       return;
     }

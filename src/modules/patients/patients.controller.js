@@ -34,22 +34,22 @@ function serializePatient(patient) {
   };
 }
 
-function createPatient(req, res, next) {
+async function createPatient(req, res, next) {
   try {
     const data = parse(createPatientSchema, req.body);
-    const db = req.app.get('db');
-    const patient = service.createPatient(db, { clinicId: req.context.clinicId, data });
+    const persistence = req.app.get('persistence');
+    const patient = await service.createPatient(persistence, { clinicId: req.context.clinicId, data });
     res.status(201).json(serializePatient(patient));
   } catch (err) {
     next(err);
   }
 }
 
-function listPatients(req, res, next) {
+async function listPatients(req, res, next) {
   try {
     const query = parse(listQuerySchema, req.query);
-    const db = req.app.get('db');
-    const result = service.listPatients(db, { clinicId: req.context.clinicId, query });
+    const persistence = req.app.get('persistence');
+    const result = await service.listPatients(persistence, { clinicId: req.context.clinicId, query });
     res.status(200).json({
       patients: result.items.map(serializePatient),
       page: result.page,
@@ -62,34 +62,34 @@ function listPatients(req, res, next) {
   }
 }
 
-function getPatient(req, res, next) {
+async function getPatient(req, res, next) {
   try {
     const { id } = parse(idParamSchema, req.params);
-    const db = req.app.get('db');
-    const patient = service.getPatientById(db, { clinicId: req.context.clinicId, id });
+    const persistence = req.app.get('persistence');
+    const patient = await service.getPatientById(persistence, { clinicId: req.context.clinicId, id });
     res.status(200).json(serializePatient(patient));
   } catch (err) {
     next(err);
   }
 }
 
-function updatePatient(req, res, next) {
+async function updatePatient(req, res, next) {
   try {
     const { id } = parse(idParamSchema, req.params);
     const data = parse(updatePatientSchema, req.body);
-    const db = req.app.get('db');
-    const patient = service.updatePatient(db, { clinicId: req.context.clinicId, id, data });
+    const persistence = req.app.get('persistence');
+    const patient = await service.updatePatient(persistence, { clinicId: req.context.clinicId, id, data });
     res.status(200).json(serializePatient(patient));
   } catch (err) {
     next(err);
   }
 }
 
-function deletePatient(req, res, next) {
+async function deletePatient(req, res, next) {
   try {
     const { id } = parse(idParamSchema, req.params);
-    const db = req.app.get('db');
-    service.deletePatient(db, { clinicId: req.context.clinicId, id });
+    const persistence = req.app.get('persistence');
+    await service.deletePatient(persistence, { clinicId: req.context.clinicId, id });
     res.status(204).send();
   } catch (err) {
     next(err);

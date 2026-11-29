@@ -6,6 +6,7 @@
     "start": "node src/server.js",
     "dev": "node --watch src/server.js",
     "test": "node --test \"tests/*.test.js\"",
+    "test:mongo": "node --test \"tests/mongo/*.test.js\"",
     "seed:demo": "node scripts/seedDemoUsers.js"
   },
   "keywords": [],
@@ -20,11 +21,16 @@
     "dotenv": "^18.0.9",
     "express": "^5.3.0",
     "express-session": "^1.19.0",
+    "mongodb": "^7.9.1",
     "swagger-jsdoc": "^6.3.0",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@apidevtools/swagger-parser": "^12.1.0",
+    "mongodb-memory-server": "^11.4.0",
     "supertest": "^7.3.1"
+  },
+  "allowScripts": {
+    "mongodb-memory-server@11.4.0": true
   }
 }

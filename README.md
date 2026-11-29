@@ -453,35 +453,49 @@ archivo local para que se recree con la restricción nueva.
 
 ## Motor de persistencia (DB_DRIVER)
 
-Variable de entorno nueva (ver `.env.example`); por ahora solo existe un
-motor funcional:
+Dos motores reales, elegidos por variable de entorno (ver `.env.example`):
 
 | Valor | Efecto |
 |---|---|
-| *(sin definir)* o `sqlite` | Motor actual, sin cambios de comportamiento. |
-| `mongo` | Reconocido, **sin adaptador todavía**: el servidor falla al iniciar con `MongoDB adapter is not implemented yet`, antes de abrir ningún archivo SQLite. Nunca cae a SQLite en silencio. |
+| *(sin definir)* o `sqlite` | Motor por defecto. `better-sqlite3`, sin cambios de comportamiento respecto a fases anteriores. |
+| `mongo` | MongoDB, con transacciones multidocumento, bloqueo por médico para prevenir solapamientos concurrentes, e índices (ver `MONGODB_URI`/`MONGODB_DB_NAME`). Exige una conexión real y disponible — nunca cae a SQLite en silencio. |
 | cualquier otro valor | Falla al iniciar con un error de configuración (`Unknown DB_DRIVER`). |
 
-Internamente, `src/db/persistence/` define el contrato que cualquier
-motor debe cumplir y un adaptador SQLite que **delega** en los
-repositorios ya existentes (no reimplementa SQL). Los servicios de
-negocio (`auth`/`patients`/`appointments`) siguen llamando a sus
-repositorios directamente — todavía no pasan por esta interfaz; ese
-cambio, junto con el adaptador Mongo, es trabajo de la Fase 2. El porqué
-completo (incluida la incompatibilidad síncrono/asíncrono entre
-better-sqlite3 y el driver de Mongo, y por qué una transacción Mongo por
-sí sola no evita dos reservas concurrentes del mismo horario) está en
+Los tres servicios de negocio (`auth`/`patients`/`appointments`) llaman a
+`persistence.*` (`src/db/persistence/`), nunca a SQL ni al driver de
+Mongo directamente — el mismo código de negocio corre con cualquiera de
+los dos motores. El porqué técnico completo (namespaces, cómo se
+preserva la prevención de solapamientos bajo concurrencia real, por qué
+las citas no comparten un callback genérico entre motores, cómo se
+asignan los ids numéricos en Mongo) está en
 `src/db/persistence/README.md`, no repetido aquí.
 
-**Limitación conocida de esta fase:** ningún servicio usa todavía la
-interfaz de persistencia; solo existe, probada, en paralelo al código
-real (ver `tests/persistence.test.js`).
+**Variables para `DB_DRIVER=mongo`:**
 
-Comandos (sin cambios respecto al resto del proyecto — ver
-[Ejecución](#ejecución) y [Pruebas](#pruebas)): `npm run dev` /
-`npm start` arrancan con `DB_DRIVER=sqlite` salvo que se defina otra cosa
-en `.env`; `npm test` corre toda la suite, incluidas las pruebas nuevas
-de esta interfaz.
+```
+MONGODB_URI=mongodb://localhost:27017/?replicaSet=rs0
+MONGODB_DB_NAME=medicontrol
+```
+
+Un servidor Mongo **standalone no admite transacciones** — se necesita
+un replica set (basta uno de un solo nodo para desarrollo/pruebas).
+
+Comandos: `npm run dev` / `npm start` arrancan con `DB_DRIVER=sqlite`
+salvo que se defina otra cosa en `.env`; `npm test` corre la suite
+SQLite de siempre (no necesita red ni Mongo); `npm run test:mongo` corre
+la suite de Mongo contra un servidor real y efímero
+(`mongodb-memory-server`, replica set de un nodo) — ver
+`src/db/persistence/README.md`, sección "Cómo correr tests:mongo", para
+el procedimiento y qué hacer si el binario no puede descargarse.
+
+**Limitaciones conocidas:** el modo DEMO (`demoMode`) solo funciona con
+`DB_DRIVER=sqlite` (falla al iniciar con un mensaje claro si se combina
+con `mongo` — el modo DEMO es una comodidad de pruebas/desarrollo que
+nunca necesitó generalizarse); el broker de eventos SSE sigue siendo en
+memoria y de un solo proceso con cualquiera de los dos motores (sin
+Redis todavía — fuera de alcance de esta fase); CORS y cookies
+cross-origin no cambiaron (eso es la Fase 3, junto con el despliegue a
+Netlify/Railway/Atlas).
 
 ## Endpoints disponibles
 

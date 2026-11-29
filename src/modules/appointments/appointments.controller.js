@@ -1,7 +1,6 @@
 'use strict';
 
 const service = require('./appointments.service');
-const repository = require('./appointments.repository');
 const {
   createAppointmentSchema,
   updateAppointmentSchema,
@@ -46,34 +45,34 @@ function serializeAppointment(appointment) {
 // frontend. Mismo nivel de acceso que leer la agenda: no expone nada que
 // un usuario con appointments:read no pudiera ya inferir creando/listando
 // citas.
-function listDoctors(req, res, next) {
+async function listDoctors(req, res, next) {
   try {
-    const db = req.app.get('db');
-    const doctors = repository.listDoctorsInClinic(db, { clinicId: req.context.clinicId });
+    const persistence = req.app.get('persistence');
+    const doctors = await persistence.appointments.listDoctorsInClinic({ clinicId: req.context.clinicId });
     res.status(200).json({ doctors });
   } catch (err) {
     next(err);
   }
 }
 
-function createAppointment(req, res, next) {
+async function createAppointment(req, res, next) {
   try {
     const data = parse(createAppointmentSchema, req.body);
-    const db = req.app.get('db');
+    const persistence = req.app.get('persistence');
     const clock = req.app.get('clock');
     const broker = req.app.get('appointmentBroker');
-    const appointment = service.createAppointment(db, { context: req.context, data, clock, broker });
+    const appointment = await service.createAppointment(persistence, { context: req.context, data, clock, broker });
     res.status(201).json(serializeAppointment(appointment));
   } catch (err) {
     next(err);
   }
 }
 
-function listAppointments(req, res, next) {
+async function listAppointments(req, res, next) {
   try {
     const query = parse(listQuerySchema, req.query);
-    const db = req.app.get('db');
-    const result = service.listAppointments(db, { context: req.context, query });
+    const persistence = req.app.get('persistence');
+    const result = await service.listAppointments(persistence, { context: req.context, query });
     res.status(200).json({
       appointments: result.items.map(serializeAppointment),
       page: result.page,
@@ -86,38 +85,38 @@ function listAppointments(req, res, next) {
   }
 }
 
-function getAppointment(req, res, next) {
+async function getAppointment(req, res, next) {
   try {
     const { id } = parse(idParamSchema, req.params);
-    const db = req.app.get('db');
-    const appointment = service.getAppointmentById(db, { context: req.context, id });
+    const persistence = req.app.get('persistence');
+    const appointment = await service.getAppointmentById(persistence, { context: req.context, id });
     res.status(200).json(serializeAppointment(appointment));
   } catch (err) {
     next(err);
   }
 }
 
-function updateAppointment(req, res, next) {
+async function updateAppointment(req, res, next) {
   try {
     const { id } = parse(idParamSchema, req.params);
     const data = parse(updateAppointmentSchema, req.body);
-    const db = req.app.get('db');
+    const persistence = req.app.get('persistence');
     const clock = req.app.get('clock');
     const broker = req.app.get('appointmentBroker');
-    const appointment = service.updateAppointment(db, { context: req.context, id, data, clock, broker });
+    const appointment = await service.updateAppointment(persistence, { context: req.context, id, data, clock, broker });
     res.status(200).json(serializeAppointment(appointment));
   } catch (err) {
     next(err);
   }
 }
 
-function cancelAppointment(req, res, next) {
+async function cancelAppointment(req, res, next) {
   try {
     const { id } = parse(idParamSchema, req.params);
-    const db = req.app.get('db');
+    const persistence = req.app.get('persistence');
     const clock = req.app.get('clock');
     const broker = req.app.get('appointmentBroker');
-    service.cancelAppointment(db, { context: req.context, id, clock, broker });
+    await service.cancelAppointment(persistence, { context: req.context, id, clock, broker });
     res.status(204).send();
   } catch (err) {
     next(err);

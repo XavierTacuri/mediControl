@@ -38,14 +38,14 @@ function groupMembershipsByClinic(memberships) {
   return Array.from(byClinic.values());
 }
 
-function login(req, res, next) {
+async function login(req, res, next) {
   try {
     const { email, password } = parse(loginSchema, req.body);
-    const db = req.app.get('db');
+    const persistence = req.app.get('persistence');
     const clock = req.app.get('clock');
     const rateLimiter = req.app.get('loginRateLimiter');
 
-    const { user, memberships } = service.login(db, { email, password, clock, rateLimiter });
+    const { user, memberships } = await service.login(persistence, { email, password, clock, rateLimiter });
     const clinics = groupMembershipsByClinic(memberships);
 
     // Regenerar el id de sesión en cada login evita la fijación de sesión
@@ -84,10 +84,10 @@ function logout(req, res, next) {
   });
 }
 
-function me(req, res, next) {
+async function me(req, res, next) {
   try {
-    const db = req.app.get('db');
-    const { user, memberships } = service.getCurrentUser(db, { userId: req.session.user.id });
+    const persistence = req.app.get('persistence');
+    const { user, memberships } = await service.getCurrentUser(persistence, { userId: req.session.user.id });
     res.status(200).json({
       user,
       clinics: groupMembershipsByClinic(memberships),
@@ -105,11 +105,11 @@ function me(req, res, next) {
   }
 }
 
-function selectClinic(req, res, next) {
+async function selectClinic(req, res, next) {
   try {
     const { clinic_id: clinicId } = parse(selectClinicSchema, req.body);
-    const db = req.app.get('db');
-    service.selectClinic(db, { userId: req.session.user.id, clinicId });
+    const persistence = req.app.get('persistence');
+    await service.selectClinic(persistence, { userId: req.session.user.id, clinicId });
 
     req.session.activeClinicId = clinicId;
     req.session.save((err) => {
