@@ -48,6 +48,61 @@ function loadConfig() {
   const MONGODB_URI = process.env.MONGODB_URI || '';
   const MONGODB_DB_NAME = process.env.MONGODB_DB_NAME || 'medicontrol';
 
+  // Modalidad de comunicación frontend <-> backend (Unidad 4, Fase 3 — ver
+  // README, sección "Same-origin proxy vs. cross-origin"). "same-origin"
+  // (por defecto) cubre tanto el desarrollo local (proxy de Vite) como un
+  // despliegue donde Netlify reenvía /api/* al backend: en ambos casos el
+  // navegador nunca ve un origen distinto, así que CORS no se activa y la
+  // cookie de sesión sigue viajando como de primer partido (SameSite=lax).
+  // "cross-origin" es el único valor que activa el middleware de CORS
+  // (ver src/middlewares/cors.js) y cambia la cookie a SameSite=None;
+  // Secure=true. Cualquier otro valor es un error de configuración: mejor
+  // fallar aquí, en el arranque, que servir CORS mal configurado.
+  const API_CONNECTION_MODE = (process.env.API_CONNECTION_MODE || 'same-origin').trim();
+  if (API_CONNECTION_MODE !== 'same-origin' && API_CONNECTION_MODE !== 'cross-origin') {
+    throw new Error(`Unknown API_CONNECTION_MODE "${API_CONNECTION_MODE}" (expected "same-origin" or "cross-origin")`);
+  }
+
+  // Allowlist explícita de orígenes para CORS — SOLO tiene efecto con
+  // API_CONNECTION_MODE=cross-origin (ver src/middlewares/cors.js). Lista
+  // separada por comas de orígenes EXACTOS (esquema+host+puerto, sin ruta
+  // ni barra final), p. ej. "https://mi-frontend.netlify.app". Nunca se
+  // acepta un comodín ni un patrón de subdominio: cada origen real debe
+  // declararse explícitamente.
+  const CORS_ALLOWED_ORIGINS = process.env.CORS_ALLOWED_ORIGINS || '';
+
+  // Origen canónico del frontend desplegado (informativo/documentación y,
+  // si se define, se añade a la allowlist de CORS automáticamente — ver
+  // src/app.js). No sustituye a CORS_ALLOWED_ORIGINS si se necesitan
+  // varios orígenes (p. ej. preview deploys de Netlify).
+  const FRONTEND_URL = process.env.FRONTEND_URL || '';
+
+  // Confianza en el proxy inverso (Railway, Netlify, etc.) delante de
+  // Express — ver README, sección "Trust proxy". Sin definir (por
+  // defecto), Express NO confía en ningún proxy: req.secure y
+  // X-Forwarded-* se ignoran, que es lo correcto en local (sin proxy
+  // delante). En producción detrás de Railway (un único salto HTTPS-> HTTP
+  // interno) se espera TRUST_PROXY=1. Valores aceptados: "true"/"false",
+  // un número de saltos, o cualquier preset/lista que entienda Express
+  // (ver su documentación de "trust proxy"); nunca se activa "true" de
+  // forma implícita, porque eso permitiría que cualquier cliente externo
+  // falsifique X-Forwarded-Proto.
+  const rawTrustProxy = process.env.TRUST_PROXY;
+  let TRUST_PROXY = false;
+  if (rawTrustProxy !== undefined && rawTrustProxy.trim() !== '') {
+    const trimmed = rawTrustProxy.trim();
+    if (trimmed === 'true') TRUST_PROXY = true;
+    else if (trimmed === 'false') TRUST_PROXY = false;
+    else if (/^\d+$/.test(trimmed)) TRUST_PROXY = Number(trimmed);
+    else TRUST_PROXY = trimmed;
+  }
+
+  // Interfaz de red donde escucha Express. Railway (y la mayoría de PaaS)
+  // requieren escuchar en todas las interfaces, no solo en loopback — ver
+  // src/server.js. En local se deja sin definir (undefined) para no
+  // cambiar el comportamiento ya probado de `app.listen(PORT)`.
+  const HOST = process.env.HOST || (isProduction ? '0.0.0.0' : undefined);
+
   return {
     APP_NAME,
     APP_VERSION,
@@ -61,6 +116,11 @@ function loadConfig() {
     DB_DRIVER,
     MONGODB_URI,
     MONGODB_DB_NAME,
+    API_CONNECTION_MODE,
+    CORS_ALLOWED_ORIGINS,
+    FRONTEND_URL,
+    TRUST_PROXY,
+    HOST,
     isProduction,
   };
 }

@@ -8,6 +8,7 @@ const { createDemoContext } = require('./middlewares/demoContext');
 const { requireAuth } = require('./middlewares/requireAuth');
 const { createClinicContext } = require('./middlewares/clinicContext');
 const { csrfProtection } = require('./middlewares/csrf');
+const { createCorsMiddleware } = require('./middlewares/cors');
 const { SqliteSessionStore } = require('./middlewares/sqliteSessionStore');
 const { getDatabase } = require('./db/database');
 const { assertSupportedDriver } = require('./db/persistence/persistenceFactory');
@@ -131,12 +132,31 @@ function createApp(overrides = {}) {
   const app = express();
 
   app.disable('x-powered-by');
+
+  // Confianza explícita y acotada en el proxy inverso real (Railway, etc.)
+  // — ver README, sección "Trust proxy", y src/config/env.js. `false` por
+  // defecto: sin esto, req.secure y X-Forwarded-Proto vienen de un cliente
+  // que podría falsificarlos. Debe fijarse ANTES de montar cualquier
+  // middleware que dependa de req.secure (la cookie Secure de la sesión,
+  // justo abajo).
+  app.set('trust proxy', config.TRUST_PROXY);
+
   app.set('db', db);
   app.set('persistence', persistence);
   app.set('clock', clock);
   app.set('loginRateLimiter', loginRateLimiter);
   app.set('appointmentBroker', appointmentBroker);
   app.set('sseHeartbeatMs', overrides.sseHeartbeatMs || 15000);
+
+  // CORS solo existe en modo cross-origin (ver src/middlewares/cors.js);
+  // en same-origin (local con proxy de Vite, o Netlify reenviando /api/*)
+  // este middleware es un no-op (enabled: false) para no mezclar ambas
+  // modalidades por accidente. Se monta ANTES de express.json()/session
+  // para que el preflight OPTIONS se resuelva aquí mismo, sin tocarlos.
+  const crossOrigin = config.API_CONNECTION_MODE === 'cross-origin';
+  const allowedOrigins = [config.CORS_ALLOWED_ORIGINS, config.FRONTEND_URL].filter(Boolean).join(',');
+  app.use(createCorsMiddleware({ enabled: crossOrigin, allowedOrigins }));
+
   app.use(express.json({ limit: '32kb' }));
 
   app.use(
@@ -148,13 +168,14 @@ function createApp(overrides = {}) {
       saveUninitialized: false,
       cookie: {
         httpOnly: true,
-        // 'lax' es apropiado para un frontend propio del mismo sitio (no
-        // se debilita a 'none', que exigiría exponer la cookie entre
-        // sitios); ver README, sección "Seguridad y sesiones". Sin
-        // cambios en Fase 2 — eso es trabajo explícito de la Fase 3
-        // (CORS/cross-origin), no de esta.
-        sameSite: 'lax',
-        secure: config.isProduction,
+        // Same-origin (local o proxy Netlify->Railway): 'lax' basta y es
+        // más compatible (no exige Secure fuera de producción). Cross-
+        // origin: el navegador exige SameSite=None para adjuntar la
+        // cookie en una petición entre sitios, y SameSite=None exige
+        // Secure=true sin excepción (ver README, sección "Seguridad y
+        // sesiones" y "Same-origin proxy vs. cross-origin").
+        sameSite: crossOrigin ? 'none' : 'lax',
+        secure: crossOrigin || config.isProduction,
         maxAge: config.SESSION_TTL_MS,
       },
     }),
@@ -162,6 +183,24 @@ function createApp(overrides = {}) {
 
   app.get('/api/health', (req, res) => {
     res.status(200).json({ status: 'ok', application: config.APP_NAME, version: config.APP_VERSION });
+  });
+
+  // Comprobación "profunda": a diferencia de /api/health (solo prueba que
+  // el proceso HTTP responde), esta ruta hace un viaje real de ida y
+  // vuelta a la base de datos — con la MISMA operación de solo lectura en
+  // ambos motores (findUserByEmail con un correo inexistente, ya parte del
+  // contrato de persistencia: ver src/db/persistence/persistenceContract.js)
+  // para no necesitar un método "ping" aparte en cada adaptador. Nunca
+  // expone el error real (podría contener fragmentos de la cadena de
+  // conexión) — solo distingue "disponible" de "no disponible".
+  app.get('/api/health/db', async (req, res) => {
+    try {
+      await req.app.get('persistence').auth.findUserByEmail('healthcheck@medicontrol.invalid');
+      res.status(200).json({ status: 'ok', database: 'connected' });
+    } catch (err) {
+      console.error('Health check: database unavailable');
+      res.status(503).json({ status: 'error', database: 'unavailable' });
+    }
   });
 
   // Documentación interactiva (Scalar + OpenAPI): GET /api/docs y

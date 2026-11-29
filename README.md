@@ -1593,6 +1593,125 @@ No se incluyen capturas dentro de este README (no hay acceso a un
 navegador en esta sesión); los pasos anteriores son para que las generes
 tú con tus propios datos ficticios.
 
+## Despliegue en la nube (Netlify + Railway + MongoDB Atlas) — Unidad 4, Fase 3
+
+Esta sección deja el backend y el frontend Vue técnicamente preparados
+para desplegarse con Netlify (frontend), Railway (backend) y MongoDB
+Atlas (`DB_DRIVER=mongo`, ya implementado en la Fase 2). **Ningún
+servicio cloud se crea en esta fase** — solo configuración y código; el
+comportamiento local de las Unidades 2 y 3 no cambia si no se define
+ninguna variable nueva (todas tienen un valor por defecto que preserva
+lo existente).
+
+### Same-origin proxy vs. cross-origin
+
+Dos modalidades de comunicación entre el frontend y la API, elegidas con
+`API_CONNECTION_MODE` (ver `.env.example`):
+
+- **`same-origin` (por defecto).** El navegador consume `/api/...` en el
+  MISMO origen que sirve el frontend — en local, vía el proxy de Vite
+  (`vite.config.js`); en producción, porque Netlify reenvía `/api/*` al
+  backend en Railway (ver `frontend-vue/netlify.toml`). Como el navegador
+  nunca ve un origen distinto, CORS no hace falta y la cookie de sesión
+  sigue siendo de primer partido (`SameSite=Lax`).
+- **`cross-origin`.** El navegador llama directo a la URL pública del
+  backend en Railway, sin pasar por Netlify. Requiere CORS con allowlist
+  (`CORS_ALLOWED_ORIGINS`, ver `src/middlewares/cors.js`),
+  `credentials: 'include'` (el frontend ya lo hace siempre, ver
+  `apiClient.js`) y cookies `SameSite=None; Secure`.
+
+Las dos modalidades nunca se mezclan: `API_CONNECTION_MODE` es la única
+variable que decide cuál está activa, y cambia a la vez el middleware de
+CORS y los atributos de la cookie de sesión (ver `src/app.js`).
+
+### CORS (`src/middlewares/cors.js`)
+
+Solo se monta cuando `API_CONNECTION_MODE=cross-origin`; en `same-origin`
+es un no-op. Reglas: allowlist exacta por variable de entorno (nunca un
+comodín ni un subdominio aceptado automáticamente), `Access-Control-
+Allow-Credentials: true` solo junto a un origen reflejado exacto (nunca
+`*`), preflight `OPTIONS` respondido ahí mismo (204, antes de tocar
+sesión/CSRF), `Vary: Origin` en toda respuesta que pasa por el
+middleware, y un origen fuera de la allowlist se rechaza con 403 genérico
+sin reflejar ese origen ni ningún detalle interno.
+
+### Cookies y sesión por modalidad
+
+| Modalidad                    | `SameSite` | `Secure`                 |
+| ----------------------------- | ---------- | ------------------------ |
+| Local (`same-origin`, HTTP)   | `Lax`      | `false`                  |
+| Proxy same-origin en producción | `Lax`    | `true` (`NODE_ENV=production`) |
+| Cross-origin                  | `None`     | `true` SIEMPRE (incluso fuera de producción — el navegador exige `Secure` junto a `SameSite=None`) |
+
+`HttpOnly` siempre activo (sin cambios desde Fase 1); regeneración de
+sesión al login, expiración, logout y revocación siguen exactamente
+igual (ver sección "Autenticación, sesiones y RBAC"). Limitación conocida
+a documentar, no a resolver aquí: algunos navegadores (Safari/ITP,
+Chrome con "Block third-party cookies") pueden bloquear igualmente una
+cookie `SameSite=None` entre sitios — la modalidad `same-origin` (proxy
+de Netlify) evita ese riesgo por completo y es la recomendada salvo que
+exista una razón concreta para `cross-origin`.
+
+### Trust proxy
+
+`TRUST_PROXY` (vacío/`false` por defecto) controla `app.set('trust
+proxy', ...)`. Sin él, Express ignora `X-Forwarded-Proto` y `req.secure`
+siempre refleja la conexión real — necesario en local (sin proxy
+delante) para que un cliente no pueda falsificar esas cabeceras y
+obtener una cookie `Secure` sobre HTTP simple. En Railway (un único salto
+HTTPS → HTTP interno) se espera `TRUST_PROXY=1`: con ese valor, Express
+confía en el PRIMER proxy de la cadena, ni más ni menos.
+
+### Netlify (frontend)
+
+`frontend-vue/netlify.toml` fija el build (`npm run build` → `dist/`), el
+fallback SPA (`/*` → `/index.html`, siempre DESPUÉS de cualquier regla de
+`/api/*`) y cabeceras `no-cache` para `sw.js`/`manifest.webmanifest`. La
+reescritura `/api/*` hacia el backend en Railway queda **preparada pero
+comentada**: no existe todavía una URL real de backend, y activar un
+dominio de ejemplo como si fuera definitivo iría contra el objetivo de
+esta fase. El propio archivo documenta los pasos para completarla cuando
+exista esa URL.
+
+### Railway (backend)
+
+`railway.json` fija el healthcheck (`/api/health`), el comando de
+arranque (`npm start`) y, explícitamente, `numReplicas: 1` — el broker
+SSE (`AppointmentBroker`) es una única instancia en memoria por proceso
+(ver sección "Notificaciones en tiempo real"); una segunda réplica
+rompería esa garantía sin un backplane de pub/sub compartido, que esta
+fase no introduce. `src/server.js` escucha en `config.HOST` (`0.0.0.0`
+cuando `NODE_ENV=production`, o lo que fije `HOST`) y en
+`config.PORT` (`process.env.PORT`, que Railway inyecta).
+
+### Health check
+
+`GET /api/health` conserva exactamente su contrato (liveness: el proceso
+HTTP responde). `GET /api/health/db` es nuevo: hace un viaje real de ida
+y vuelta a la base de datos (reutiliza `persistence.auth.findUserByEmail`
+con un correo que nunca existe — ya parte del contrato de persistencia,
+sin necesitar un método "ping" aparte en cada adaptador) y nunca expone
+el error real (podría contener fragmentos de `MONGODB_URI`): solo
+distingue `200 {database: 'connected'}` de `503 {database: 'unavailable'}`.
+
+### SSE y proxys de borde
+
+El canal `GET /api/appointments/events` (broker de una sola instancia,
+ver más arriba) no cambió en esta fase. Sigue sin probarse contra una
+URL real de Netlify/Railway — algunos proxys de borde almacenan en
+búfer o cortan conexiones HTTP de larga duración, y la única forma
+honesta de confirmarlo es con URLs reales, en la fase de despliegue
+propiamente dicha, no aquí.
+
+### Variables de entorno nuevas
+
+Ver `.env.example` (backend) y `frontend-vue/.env.example` para el
+detalle de cada una: `API_CONNECTION_MODE`, `CORS_ALLOWED_ORIGINS`,
+`FRONTEND_URL`, `TRUST_PROXY`, `HOST` (backend) y `VITE_API_BASE_URL`
+(frontend — público en el JS compilado, nunca un secreto; vacío en
+modalidad same-origin). Todas opcionales con un valor por defecto que
+preserva el comportamiento local actual.
+
 ## Pruebas
 
 Backend y frontend tienen suites independientes, cada una con su propio
