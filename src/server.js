@@ -57,8 +57,13 @@ async function start() {
 
   const app = createApp({ db, persistence, sessionStore });
 
-  const server = app.listen(config.PORT, () => {
-    console.log(`MediControl server listening at http://localhost:${config.PORT} (DB_DRIVER=${config.DB_DRIVER})`);
+  // config.HOST solo viene definido cuando hace falta escuchar en todas
+  // las interfaces de red (producción, p. ej. detrás del proxy de
+  // Railway) — ver src/config/env.js. Sin HOST, se preserva exactamente
+  // el `app.listen(PORT)` ya probado en local.
+  const listenArgs = config.HOST ? [config.PORT, config.HOST] : [config.PORT];
+  const server = app.listen(...listenArgs, () => {
+    console.log(`MediControl server listening on port ${config.PORT} (DB_DRIVER=${config.DB_DRIVER}, NODE_ENV=${config.NODE_ENV})`);
   });
 
   let shuttingDown = false;
